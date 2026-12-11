@@ -188,7 +188,7 @@ ShellRoot {
             var titleCenter = widget.titleLabel.x + widget.titleLabel.width / 2
             check(titleCenter < widget.titleLabel.parent.width / 2, "Title is not beside the logo")
             check(widget.closeButton.fontSize >= 20, "Close glyph is too small")
-            check(widget.versionLabel.text === "v1.0.0", "Header version does not match manifest")
+            check(widget.versionLabel.text === "v1.0.1", "Header version does not match manifest")
             check(Math.abs(widget.versionLabel.x + widget.versionLabel.width / 2 - widget.versionLabel.parent.width / 2) < 1, "Version is not centered")
             check(widget.sourceButton.x + widget.sourceButton.width <= widget.closeButton.x, "Source button overlaps Close")
             check(widget.sourceUrl.toString() === "https://github.com/l1qu1d/themertoggle", "Incorrect source URL")
