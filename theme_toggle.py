@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
@@ -445,47 +445,22 @@ def catalog() -> dict[str, Any]:
     }
 
 
-def _theme_stamp() -> tuple[int, int, int] | None:
-    try:
-        stat = current_theme_path().stat()
-        return stat.st_ino, stat.st_mtime_ns, stat.st_size
-    except OSError:
-        return None
-
-
-def _setter_lock_state(pid: int) -> bool | None:
-    """Read this setter's fd9 lock, never a concurrent setter's lock.
-
-    Omarchy's CLI execs theme-set, which releases fd9 after staging and shell
-    application, before app hooks. If this contract is unavailable, wait for
-    process completion instead of guessing from the visible palette alone.
-    """
-    try:
-        descriptor = Path(f"/proc/{pid}/fd/9").stat()
-        lock = (Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") /
-                "omarchy-theme-set.lock").stat()
-        if (descriptor.st_dev, descriptor.st_ino) != (lock.st_dev, lock.st_ino):
-            return None
-        info = Path(f"/proc/{pid}/fdinfo/9").read_text()
-        return any(line.startswith("lock:") and "FLOCK" in line and "WRITE" in line
-                   for line in info.splitlines())
-    except OSError:
-        return None
-
-
 class ThemeApplication:
-    """Keep the setter supervised after it releases its staging lock."""
+    """Run Omarchy without releasing the plugin lock at its early staging event."""
 
-    def __init__(self, theme_id: str):
+    def __init__(self, theme_id: str, *, skip_background: bool = False):
         self.theme_id = theme_id
-        # Files avoid pipe backpressure while waiting for early readiness and
+        # Files avoid pipe backpressure while waiting for completion and
         # retain both streams for an eventual app-hook failure.
         self.stdout = tempfile.TemporaryFile(mode="w+t")
         self.stderr = tempfile.TemporaryFile(mode="w+t")
         try:
+            environment = os.environ.copy()
+            if skip_background:
+                environment["OMARCHY_THEME_SKIP_BACKGROUND"] = "1"
             self.process = subprocess.Popen(
                 ["omarchy", "theme", "set", theme_id],
-                stdout=self.stdout, stderr=self.stderr, text=True)
+                stdout=self.stdout, stderr=self.stderr, text=True, env=environment)
         except OSError as exc:
             self.stdout.close()
             self.stderr.close()
@@ -505,100 +480,163 @@ class ThemeApplication:
             self.stderr.close()
 
 
-def _apply_theme(theme_id: str) -> ThemeApplication:
-    """Return once this setter has committed, retaining its supervised tail."""
-    before = _theme_stamp()
-    application = ThemeApplication(theme_id)
-    observed_lock = False
+def _toggle_still(theme_id: str) -> Path | None:
+    """Resolve a reviewed, stable owner still, never a mutable theme-stage file."""
+    path = _home() / ".config/omarchy/themertoggle-wallpapers.json"
+    if not path.exists():
+        return None
     try:
-        while application.process.poll() is None:
-            lock_state = _setter_lock_state(application.process.pid)
-            if lock_state is True:
-                observed_lock = True
-            elif (observed_lock and lock_state is False and
-                  _theme_stamp() != before and _read_current_id() == theme_id):
-                return application
-            time.sleep(0.01)
-        # Validate errors before callers save preferences or announce readiness.
-        if application.process.returncode != 0:
-            application.finish()
-        return application
-    except BaseException:
-        if not application.stdout.closed:
-            application.finish()
-        raise
+        choice = json.loads(path.read_text()).get(theme_id)
+        if choice is None:
+            return None
+        relative = Path(choice["path"])
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError("wallpaper must be inside HOME")
+        image = _home() / relative
+        if not image.is_file() or image.is_symlink() or image.suffix.lower() not in IMAGE_EXTENSIONS:
+            raise ValueError("regular still wallpaper required")
+        image = image.resolve()
+        image.relative_to(_home().resolve())
+        if image.is_relative_to(current_theme_path().parent.resolve()):
+            raise ValueError("wallpaper must not live in the mutable theme stage")
+        if hashlib.sha256(image.read_bytes()).hexdigest() != choice["sha256"]:
+            raise ValueError("wallpaper checksum differs")
+        return image
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise ThemeError(f"could not resolve toggle wallpaper: {exc}") from exc
+
+
+def _present_still(theme_id: str, image: Path) -> None:
+    """Use the live, non-transitioning IPC; only persist a successful selection."""
+    current = current_theme_path().parent
+    link = current / "background"
+    generation = (current / "theme.generation")
+    def stamp():
+        marker = current_theme_path().stat()
+        return marker.st_ino, marker.st_mtime_ns, generation.read_bytes() if generation.exists() else None
+
+    try:
+        if _read_current_id() != theme_id:
+            raise ValueError("theme changed externally")
+        committed = stamp()
+        previous = os.readlink(link) if link.is_symlink() else None
+        if previous is None and link.exists():
+            raise ValueError("current wallpaper is not a managed link")
+        with tempfile.TemporaryDirectory(prefix=".themertoggle-", dir=current) as stage:
+            next_link = Path(stage) / "background"
+            next_link.symlink_to(image)
+            receipt = subprocess.run(["omarchy", "shell", "background", "setInstant", str(image)],
+                                     capture_output=True, text=True, timeout=8)
+            if receipt.returncode:
+                raise ValueError(receipt.stderr.strip() or "wallpaper renderer rejected the request")
+            if (stamp() != committed or _read_current_id() != theme_id or
+                    (os.readlink(link) if link.is_symlink() else None) != previous or
+                    (previous is None and link.exists())):
+                raise ValueError("theme or wallpaper changed externally")
+            os.replace(next_link, link)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise ThemeError(f"could not present wallpaper for '{theme_id}': {exc}") from exc
+
+
+def _toggle_only_wallpaper_policy() -> bool:
+    """Allow a reviewed host policy to retain an unmapped wallpaper on toggle."""
+    policy = _home() / ".config/omarchy/themertoggle-background-policy.json"
+    if not policy.exists():
+        return False
+    try:
+        value = json.loads(policy.read_text())
+        if value != {"mode": "toggle-only"}:
+            raise ValueError("unknown wallpaper policy")
+        return True
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise ThemeError(f"could not resolve toggle wallpaper policy: {exc}") from exc
+
+
+def _apply_theme(theme_id: str, *, toggle: bool = False) -> None:
+    toggle_only = _toggle_only_wallpaper_policy()
+    image = _toggle_still(theme_id) if toggle or not toggle_only else None
+    keep_wallpaper = image is not None or (toggle and toggle_only)
+    ThemeApplication(theme_id, skip_background=keep_wallpaper).finish()
+    if image is not None:
+        # Also coordinate with Omarchy's built-in selector. A different setter
+        # that wins this handoff owns the display; do not overwrite it.
+        guard = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "omarchy-theme-set.lock"
+        try:
+            with guard.open("a") as owned:
+                fcntl.flock(owned, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _present_still(theme_id, image)
+        except BlockingIOError:
+            raise ThemeError("another Omarchy theme change owns the display") from None
+        except OSError as exc:
+            raise ThemeError(f"could not coordinate wallpaper presentation: {exc}") from exc
 
 
 def select_theme(theme_id: str, on_ready: Callable[[Theme], None] | None = None) -> Theme:
-    """Apply and remember a theme after Omarchy commits its critical section."""
+    """Apply and remember a theme only after live presentation completes."""
 
-    with contextlib.ExitStack() as completion:
-        with preferences_lock():
-            theme = _theme_by_id(list(_discover_candidates()), theme_id)
-            if theme is None:
-                raise ThemeError(f"unknown theme '{theme_id}'")
-            theme = _classify(theme)
-            application = _apply_theme(theme.id)
-            completion.callback(application.finish)
-            preferences = read_preferences()
-            if theme.mode in MODES:
-                preferences[theme.mode] = theme.id
-                try:
-                    write_preferences(preferences)
-                except OSError as exc:
-                    raise ThemeError(f"could not save preferences: {exc}") from exc
+    with preferences_lock():
+        theme = _theme_by_id(list(_discover_candidates()), theme_id)
+        if theme is None:
+            raise ThemeError(f"unknown theme '{theme_id}'")
+        theme = _classify(theme)
+        _apply_theme(theme.id)
+        preferences = read_preferences()
+        if theme.mode in MODES:
+            preferences[theme.mode] = theme.id
+            try:
+                write_preferences(preferences)
+            except OSError as exc:
+                raise ThemeError(f"could not save preferences: {exc}") from exc
 
-        if on_ready is not None:
-            on_ready(theme)
+    if on_ready is not None:
+        on_ready(theme)
     return theme
 
 
 def toggle_theme(on_ready: Callable[[Theme], None] | None = None) -> Theme:
     """Switch to the remembered opposite mode or its deterministic fallback."""
 
-    with contextlib.ExitStack() as completion:
-        with preferences_lock():
-            themes = list(_discover_candidates())
-            current_id = _read_current_id()
-            current = _theme_by_id(themes, current_id) if current_id else None
-            # The staged palette is authoritative. Only resolve the source when
-            # no usable staged palette exists, and classify candidates on demand.
-            active_mode = _active_mode(current_id, None)
-            classified: dict[str, Theme] = {}
-            def classify(theme: Theme) -> Theme:
-                if theme.id not in classified:
-                    classified[theme.id] = _classify(theme)
-                return classified[theme.id]
-            if active_mode is None and current is not None:
-                active_mode = classify(current).mode
-            if active_mode is None:
-                shown = current_id or "unknown"
-                raise ThemeError(f"cannot determine current theme mode for '{shown}'")
-            target_mode = "dark" if active_mode == "light" else "light"
-            preferences = read_preferences()
-            remembered = preferences.get(target_mode)
-            target = _theme_by_id(themes, remembered) if remembered else None
-            if target is not None:
-                target = classify(target)
-            if target is None or target.mode != target_mode:
-                target = next((resolved for candidate in themes
-                               if (resolved := classify(candidate)).mode == target_mode), None)
-            if target is None:
-                raise ThemeError(f"no {target_mode} theme is installed")
+    with preferences_lock():
+        themes = list(_discover_candidates())
+        current_id = _read_current_id()
+        current = _theme_by_id(themes, current_id) if current_id else None
+        # The staged palette is authoritative. Only resolve the source when
+        # no usable staged palette exists, and classify candidates on demand.
+        active_mode = _active_mode(current_id, None)
+        classified: dict[str, Theme] = {}
+        def classify(theme: Theme) -> Theme:
+            if theme.id not in classified:
+                classified[theme.id] = _classify(theme)
+            return classified[theme.id]
+        if active_mode is None and current is not None:
+            active_mode = classify(current).mode
+        if active_mode is None:
+            shown = current_id or "unknown"
+            raise ThemeError(f"cannot determine current theme mode for '{shown}'")
+        target_mode = "dark" if active_mode == "light" else "light"
+        preferences = read_preferences()
+        remembered = preferences.get(target_mode)
+        target = _theme_by_id(themes, remembered) if remembered else None
+        if target is not None:
+            target = classify(target)
+        if target is None or target.mode != target_mode:
+            target = next((resolved for candidate in themes
+                           if (resolved := classify(candidate)).mode == target_mode), None)
+        if target is None:
+            raise ThemeError(f"no {target_mode} theme is installed")
 
-            # Save only after staging and shell application commit successfully.
-            application = _apply_theme(target.id)
-            completion.callback(application.finish)
-            if current_id:
-                preferences[active_mode] = current_id
-            preferences[target_mode] = target.id
-            try:
-                write_preferences(preferences)
-            except OSError as exc:
-                raise ThemeError(f"could not save preferences: {exc}") from exc
+        # Save only after staging and shell application commit successfully.
+        _apply_theme(target.id, toggle=True)
+        if current_id:
+            preferences[active_mode] = current_id
+        preferences[target_mode] = target.id
+        try:
+            write_preferences(preferences)
+        except OSError as exc:
+            raise ThemeError(f"could not save preferences: {exc}") from exc
 
-        if on_ready is not None:
-            on_ready(target)
+    if on_ready is not None:
+        on_ready(target)
     return target
 
 

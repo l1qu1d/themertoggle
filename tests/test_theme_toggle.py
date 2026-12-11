@@ -1,10 +1,14 @@
+from contextlib import contextmanager
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import selectors
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -240,79 +244,139 @@ if (h/'fail').exists():
         backend.write_preferences({'light': 'other'})
         self.assertEqual(backend.toggle_theme().id, 'day')
 
-    def test_ready_releases_lock_while_hook_tail_remains_supervised(self):
-        import selectors
-        import time
+    @contextmanager
+    def gated_toggle(self, stage, fail):
         fake = self.bin / 'omarchy'
         fake.write_text('''#!/usr/bin/env python3
-import fcntl,json,os,sys,time
+import fcntl
+import json
+import os
+import sys
+import time
 from pathlib import Path
-h=Path.home()
-fd=os.open(h/'omarchy-theme-set.lock',os.O_CREAT|os.O_WRONLY,0o600)
-os.dup2(fd,9)
-fcntl.flock(9,fcntl.LOCK_EX)
-with (h/'calls').open('a') as f: f.write(json.dumps(sys.argv[1:])+'\\n')
-while not (h/('commit-'+sys.argv[3])).exists(): time.sleep(.01)
-(h/'.local/state/omarchy/current/theme.name').write_text(sys.argv[3])
-while not (h/('unlock-'+sys.argv[3])).exists(): time.sleep(.01)
-fcntl.flock(9,fcntl.LOCK_UN)
-while not (h/'finish-hooks').exists(): time.sleep(.01)
-if (h/'fail-hooks').exists():
-    print('late hook failure',file=sys.stderr)
-    sys.exit(1)
-''')
-        processes = []
-        def launch():
-            process = subprocess.Popen([sys.executable, str(PROJECT/'theme_toggle.py'), 'toggle'],
-                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            processes.append(process)
-            return process
-        def wait_for(predicate):
-            deadline = time.monotonic() + 3
-            while not predicate() and time.monotonic() < deadline:
+
+home = Path.home()
+args = sys.argv[1:]
+with (home / 'calls').open('a') as log:
+    log.write(json.dumps(args) + '\\n')
+
+def pause(stage):
+    if os.environ['TEST_TOGGLE_STAGE'] == stage:
+        (home / 'switch-paused').touch()
+        while not (home / 'finish-switch').exists():
+            time.sleep(.01)
+        if os.environ['TEST_TOGGLE_FAIL'] == '1':
+            sys.exit(f'{stage} failure')
+
+if args[:2] == ['theme', 'set']:
+    with (home / 'omarchy-theme-set.lock').open('a') as lock:
+        os.dup2(lock.fileno(), 9)
+        fcntl.flock(9, fcntl.LOCK_EX)
+        (home / '.local/state/omarchy/current/theme.name').write_text(args[2])
+        if os.environ['TEST_TOGGLE_STAGE'] == 'setter hooks':
+            (home / 'theme-staged').touch()
+            while not (home / 'release-native-lock').exists():
                 time.sleep(.01)
-            self.assertTrue(predicate())
-        def read_ready(process):
-            with selectors.DefaultSelector() as selector:
-                selector.register(process.stdout, selectors.EVENT_READ)
-                self.assertTrue(selector.select(3), 'ready event was not flushed')
-                return json.loads(process.stdout.readline())
+        fcntl.flock(9, fcntl.LOCK_UN)
+    if os.environ.get('OMARCHY_THEME_SKIP_BACKGROUND') == '1':
+        (home / 'background-skipped').touch()
+    pause('setter hooks')
+elif args[:3] == ['shell', 'background', 'setInstant']:
+    pause('wallpaper renderer')
+else:
+    sys.exit(f'unexpected call: {args}')
+''')
+        staged = self.home / 'theme-staged'
+        unlock = self.home / 'release-native-lock'
+        paused = self.home / 'switch-paused'
+        finish = self.home / 'finish-switch'
+        for path in (staged, unlock, paused, finish, self.home / 'calls', self.home / 'background-skipped'):
+            path.unlink(missing_ok=True)
+        backend.preferences_path().unlink(missing_ok=True)
+        backend.current_theme_path().write_text('night')
+        env = dict(os.environ, TEST_TOGGLE_STAGE=stage, TEST_TOGGLE_FAIL=str(int(fail)))
+        env.pop('OMARCHY_THEME_SKIP_BACKGROUND', None)
+        command = [sys.executable, str(PROJECT / 'theme_toggle.py'), 'toggle']
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, env=env)
+
+        def await_marker(marker):
+            deadline = time.monotonic() + 3
+            while not marker.exists() and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertTrue(marker.exists(), f'{stage}: switch never produced {marker.name}')
+
         try:
-            first = launch()
-            wait_for(lambda: len(self.calls()) == 1)
-            self.assertTrue(backend.is_busy())
-            (self.home/'commit-day').touch()
-            wait_for(lambda: backend._read_current_id() == 'day')
-            # A visible name update alone is not enough while staging stays locked.
-            blocked = subprocess.run([sys.executable, str(PROJECT/'theme_toggle.py'), 'toggle'],
-                                     capture_output=True, text=True, timeout=1)
-            self.assertEqual(json.loads(blocked.stdout), {'busy': True})
-            self.assertEqual(backend.read_preferences(), {})
-            (self.home/'unlock-day').touch()
-            self.assertEqual(read_ready(first), {'event': 'ready', 'selected': 'day', 'mode': 'light'})
-            self.assertFalse(backend.is_busy())
-            self.assertIsNone(first.poll())
-            second = launch()
-            wait_for(lambda: len(self.calls()) == 2)
-            time.sleep(.05)  # Let the backend observe the setter's held lock.
-            (self.home/'commit-night').touch()
-            (self.home/'unlock-night').touch()
-            self.assertEqual(read_ready(second)['selected'], 'night')
-            self.assertIsNone(first.poll())
-            self.assertIsNone(second.poll())
-            self.assertEqual(backend.read_preferences(), {'light': 'day', 'dark': 'night'})
-            (self.home/'fail-hooks').touch()
-            (self.home/'finish-hooks').touch()
-            for process in processes:
-                output, errors = process.communicate(timeout=3)
-                self.assertEqual(process.returncode, 1)
-                self.assertIn('late hook failure', errors)
-            self.assertFalse(backend.is_busy())
+            if stage == 'setter hooks':
+                await_marker(staged)
+                self.assert_switch_pending(process, [['theme', 'set', 'day']])
+                unlock.touch()
+            await_marker(paused)
+            yield process, finish
         finally:
-            (self.home/'commit-day').touch()
-            (self.home/'unlock-day').touch()
-            (self.home/'commit-night').touch()
-            (self.home/'unlock-night').touch()
-            (self.home/'finish-hooks').touch()
-            for process in processes:
+            unlock.touch()
+            finish.touch()
+            try:
                 process.communicate(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate(timeout=3)
+
+    def assert_switch_pending(self, process, expected_calls):
+        self.assertEqual(backend.current_theme_path().read_text(), 'day')
+        status = subprocess.run([sys.executable, str(PROJECT / 'theme_toggle.py'), 'status'],
+                                capture_output=True, text=True, timeout=3, check=True)
+        self.assertEqual(json.loads(status.stdout), {'busy': True})
+        blocked = subprocess.run([sys.executable, str(PROJECT / 'theme_toggle.py'), 'toggle'],
+                                 capture_output=True, text=True, timeout=3, check=True)
+        self.assertEqual(json.loads(blocked.stdout), {'busy': True})
+        self.assertEqual(self.calls(), expected_calls)
+        self.assertEqual(backend.read_preferences(), {})
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            self.assertFalse(selector.select(0), 'switch wrote output before it finished')
+
+    def assert_switch_result(self, process, finish, failure=None):
+        finish.touch()
+        output, errors = process.communicate(timeout=3)
+        self.assertFalse(backend.is_busy())
+        if failure:
+            self.assertEqual(process.returncode, 1)
+            self.assertEqual(output, '')
+            self.assertIn(failure, errors)
+            self.assertEqual(backend.read_preferences(), {})
+        else:
+            self.assertEqual(process.returncode, 0, errors)
+            self.assertEqual([json.loads(line) for line in output.splitlines()], [
+                {'event': 'ready', 'selected': 'day', 'mode': 'light'},
+                {'selected': 'day', 'mode': 'light'},
+            ])
+            self.assertEqual(backend.read_preferences(), {'light': 'day', 'dark': 'night'})
+
+    def test_switch_stays_busy_after_omarchy_unlocks_until_setter_exits(self):
+        for failure in ('setter hooks failure', None):
+            with self.subTest(failure=failure), self.gated_toggle('setter hooks', bool(failure)) as (process, finish):
+                self.assert_switch_pending(process, [['theme', 'set', 'day']])
+                self.assert_switch_result(process, finish, failure)
+
+    def test_switch_stays_busy_until_mapped_wallpaper_finishes(self):
+        image = self.home / 'day.png'
+        image.write_bytes(b'day wallpaper')
+        previous = self.home / 'night.png'
+        previous.write_bytes(b'night wallpaper')
+        background = backend.current_theme_path().with_name('background')
+        background.symlink_to(previous)
+        mapping = self.home / '.config/omarchy/themertoggle-wallpapers.json'
+        mapping.parent.mkdir(parents=True)
+        mapping.write_text(json.dumps({'day': {
+            'path': image.name,
+            'sha256': hashlib.sha256(image.read_bytes()).hexdigest(),
+        }}))
+        expected_calls = [['theme', 'set', 'day'], ['shell', 'background', 'setInstant', str(image)]]
+        for failure in ('wallpaper renderer failure', None):
+            with self.subTest(failure=failure), self.gated_toggle('wallpaper renderer', bool(failure)) as (process, finish):
+                self.assert_switch_pending(process, expected_calls)
+                self.assertTrue((self.home / 'background-skipped').exists())
+                self.assertEqual(background.readlink(), previous)
+                self.assert_switch_result(process, finish, failure)
+                self.assertEqual(background.readlink(), previous if failure else image)

@@ -35,8 +35,7 @@ theme, see local previews, and choose a theme directly.
 - See local theme previews in the menu and a larger preview after hovering a thumbnail.
 - Refresh the catalog as themes change, while keeping Omarchy’s own resolver,
   theme templates, app integrations, backgrounds, and hooks in charge.
-- Get an animated loading icon while Omarchy applies a theme, with the next
-  action available as soon as the shell’s critical theme update is committed.
+- See an animated bar icon while the shell loads the new theme.
 - Keep your own keyboard shortcuts. ThemerToggle has no built-in keybindings.
 
 ## Preview
@@ -86,12 +85,10 @@ apply and remember that theme. A check marks the active theme and a highlight
 marks the remembered choice for the selected mode. Press Escape or the close
 control to dismiss the selector.
 
-The switch starts immediately. The spinner lasts until the shell has loaded
-the new theme. Once Omarchy has committed its critical theme update, another
-action can begin even when slower user hooks are still running; those hooks
-remain supervised and any failure is reported. If that early readiness signal
-cannot be confirmed, the helper waits for the command to finish before
-reporting readiness.
+The switch starts immediately. The spinner can stop as soon as the shell
+loads the new theme. ThemerToggle accepts the next switch after Omarchy’s
+theme setter finishes and any configured wallpaper update completes. If
+either step fails, the selector shows the error and keeps your saved choices.
 
 The selector header shows the plugin version, a Source button, and a close
 control. The Source button always opens
@@ -137,12 +134,12 @@ python3 "$PLUGIN/theme_toggle.py" list
 python3 "$PLUGIN/theme_toggle.py" status
 ```
 
-`list` returns the theme catalog as one JSON object. `status` reports whether a
-plugin switch is in its critical section. `toggle` and `select` emit
-newline-delimited JSON: a `ready` event after Omarchy commits the shell update,
-followed by the final result after the setter and its remaining hooks finish.
-Requests received while another switch is in its critical section return a
-busy result instead of being queued.
+`list` returns the theme catalog as one JSON object. `status` reports whether
+a switch is in progress. After the setter and any configured wallpaper update
+succeed, ThemerToggle saves the choices and releases the lock. A successful
+`toggle` or `select` then prints two JSON lines, a `ready` event followed by the
+final selection. A request received while the lock is held returns
+`{"busy":true}` immediately.
 
 ## Disable or remove
 
