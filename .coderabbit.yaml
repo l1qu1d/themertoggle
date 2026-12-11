@@ -25,6 +25,6 @@ reviews:
       instructions: >-
         Read README.md, SECURITY.md, and CONTRIBUTING.md for the project
         contracts. Do not introduce keyboard binding changes, privileged
-        installation, or runtime network dependencies. Keep version 1.0.0
+        installation, or runtime network dependencies. Keep version 1.0.1
         until the maintainer requests a release increment. Prefer correctness findings over
         cosmetic rewrites and distinguish local tests from live desktop proof.

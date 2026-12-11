@@ -5,7 +5,7 @@ Repository: https://github.com/l1qu1d/themertoggle
 Permanent plugin ID: `io.github.l1qu1d.themertoggle`.
 Category: **Appearance**. Tags: **bar, quickshell, hyprland**.
 
-The repository is public. Keep the manifest and displayed version at `1.0.0`
+The repository is public. Keep the manifest and displayed version at `1.0.1`
 until the maintainer requests a release increment. Use Git commits to identify
 development changes between releases.
 
