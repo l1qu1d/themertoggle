@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Panel {
@@ -43,7 +44,7 @@ Panel {
     if (applying) { themeApplied = true; refresh() }
   }
   Connections {
-    target: Color
+    target: Commons.Color
     function onThemeShellValuesChanged() { root.themeReady() }
   }
   function checkStatus() {
@@ -276,8 +277,8 @@ Panel {
         return Math.max(gap, Math.min(popup.screenH - height - gap, point.y - height / 2)) - parentOrigin.y
       }
       visible: root.opened && root.previewReady && root.hoverTheme !== null && largeImage.status === Image.Ready && width > Style.space(100)
-      color: Color.background
-      border.color: Color.accent
+      color: Commons.Color.background
+      border.color: Commons.Color.accent
       border.width: Math.max(1, Style.space(2))
       ColumnLayout {
         anchors.fill: parent
@@ -285,7 +286,7 @@ Panel {
         Text {
           text: root.hoverTheme ? root.hoverTheme.name : ""
           textFormat: Text.PlainText
-          color: Color.foreground
+          color: Commons.Color.foreground
           font.family: Style.font.family
           font.pixelSize: Style.font.body
         }
@@ -313,7 +314,7 @@ Panel {
           anchors.left: parent.left
           anchors.verticalCenter: parent.verticalCenter
           text: "󰔎"
-          color: Color.foreground
+          color: Commons.Color.foreground
           font.family: Style.font.family
           font.pixelSize: Style.space(22)
           Accessible.name: "ThemerToggle"
@@ -324,7 +325,7 @@ Panel {
           anchors.leftMargin: Style.space(12)
           anchors.verticalCenter: parent.verticalCenter
           text: "ThemerToggle"
-          color: Color.foreground
+          color: Commons.Color.foreground
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           font.bold: true
@@ -333,7 +334,7 @@ Panel {
           id: versionText
           anchors.centerIn: parent
           text: root.pluginVersion ? "v" + root.pluginVersion : ""
-          color: Color.muted
+          color: Commons.Color.muted
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
         }
@@ -366,7 +367,7 @@ Panel {
       Text {
         Layout.fillWidth: true
         text: root.loading ? "Applying theme…" : "Pick your light and dark favorites."
-        color: Color.foreground
+        color: Commons.Color.foreground
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
         wrapMode: Text.WordWrap
@@ -426,7 +427,7 @@ Panel {
               }
               Layout.preferredWidth: Style.space(104)
               Layout.preferredHeight: Style.space(60)
-              color: Qt.alpha(Color.foreground, 0.08)
+              color: Qt.alpha(Commons.Color.foreground, 0.08)
               radius: Style.space(4)
               clip: true
               Image {
@@ -442,7 +443,7 @@ Panel {
                 anchors.centerIn: parent
                 visible: thumbnail.status !== Image.Ready
                 text: modelData.mode === "light" ? "☀" : "☾"
-                color: Color.foreground
+                color: Commons.Color.foreground
                 font.pixelSize: Style.space(24)
               }
             }
@@ -450,7 +451,7 @@ Panel {
               Layout.fillWidth: true
               text: (root.catalog.current === modelData.id ? "✓  " : "") + modelData.name
               textFormat: Text.PlainText
-              color: Color.foreground
+              color: Commons.Color.foreground
               font.family: Style.font.family
               font.pixelSize: Style.font.body
               elide: Text.ElideRight
@@ -459,14 +460,14 @@ Panel {
           }
           background: Rectangle {
             radius: Style.space(4)
-            color: parent.highlighted || parent.hovered || parent.activeFocus ? Qt.alpha(Color.accent, 0.2) : "transparent"
+            color: parent.highlighted || parent.hovered || parent.activeFocus ? Qt.alpha(Commons.Color.accent, 0.2) : "transparent"
           }
         }
       }
       Text {
         visible: root.choices.length === 0
         text: "No " + root.selectedMode + " themes installed."
-        color: Color.foreground
+        color: Commons.Color.foreground
         font.pixelSize: Style.font.body
       }
       Text {
@@ -474,7 +475,7 @@ Panel {
         visible: root.errorText !== ""
         text: root.errorText
         textFormat: Text.PlainText
-        color: Color.urgent
+        color: Commons.Color.urgent
         font.pixelSize: Style.font.caption
         wrapMode: Text.WrapAnywhere
       }

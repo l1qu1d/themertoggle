@@ -52,7 +52,7 @@ cat > "$test_dir/shell.qml" <<'QML'
 import QtQuick
 import Quickshell
 import QtTest
-import qs.Commons
+import qs.Commons as Commons
 import Quickshell.Io
 import "plugin"
 ShellRoot {
@@ -116,7 +116,7 @@ ShellRoot {
           var button = widget.children.find(function(c) { return c.objectName === "themeToggleButton" })
           check(button.textRotation > 0, "Loading icon is not animated")
           checkIcon()
-          Color.loadShell("")
+          Commons.Color.loadShell("")
           check(!widget.loading && widget.busy, "Spinner waited for post-theme work")
           widget.press(Qt.LeftButton) // Completion work must still be guarded.
         } else if (step === 2) {
@@ -154,7 +154,10 @@ ShellRoot {
             }
             if (!widget.previewItem.visible) return // Allow asynchronous image decoding and hover delay.
             check(widget.previewItem.QsWindow.window === widget.themeList.QsWindow.window, "Preview created a separate window")
-            check(Math.abs(widget.lightButton.width - widget.darkButton.width) < 1, "Light and dark widths differ")
+            // RowLayout can allocate an odd remaining pixel to either tab.
+            var lightWidth = widget.lightButton.width
+            var darkWidth = widget.darkButton.width
+            check(Math.abs(lightWidth - darkWidth) <= 1, "Light and dark widths differ: " + lightWidth + " versus " + darkWidth)
             checkBounds()
             if (Quickshell.env("THEME_TEST_CAPTURE")) {
               var card = widget.previewItem.parent.parent

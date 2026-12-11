@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
+import qs.Commons as Commons
 import "plugin"
 
 ShellRoot {
@@ -16,13 +17,13 @@ ShellRoot {
   FileView {
     path: Quickshell.env("HOME") + "/.local/state/omarchy/current/theme/colors.toml"
     watchChanges: true
-    onLoaded: Color.loadColors(text())
+    onLoaded: Commons.Color.loadColors(text())
     onFileChanged: reload()
   }
   FileView {
     path: Quickshell.env("HOME") + "/.local/state/omarchy/current/theme/shell.toml"
     watchChanges: true
-    onLoaded: Color.loadShell(text())
+    onLoaded: Commons.Color.loadShell(text())
     onFileChanged: reload()
   }
 
@@ -32,8 +33,8 @@ ShellRoot {
     property bool vertical: false
     property int barSize: 52
     property string fontFamily: Style.font.family
-    property color barForeground: Color.bar.text
-    property color urgent: Color.urgent
+    property color barForeground: Commons.Color.bar.text
+    property color urgent: Commons.Color.urgent
     property bool foregroundAnimationEnabled: true
     property var activePopout: null
     property var clickTargets: []
@@ -51,7 +52,7 @@ ShellRoot {
     anchors { top: true; bottom: true; left: true; right: true }
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Background
-    color: Color.background
+    color: Commons.Color.background
     Image {
       anchors.fill: parent
       source: widget.catalog.mode === "light" ? "light.png" : "dark.png"
@@ -66,12 +67,12 @@ ShellRoot {
     implicitHeight: 52
     exclusionMode: ExclusionMode.Normal
     WlrLayershell.layer: WlrLayer.Top
-    color: Color.bar.background
+    color: Commons.Color.bar.background
 
     Text {
       anchors.centerIn: parent
       text: "10:24"
-      color: Color.bar.text
+      color: Commons.Color.bar.text
       font.family: Style.font.family
       font.pixelSize: 16
     }
@@ -80,7 +81,7 @@ ShellRoot {
       anchors.rightMargin: 22
       anchors.verticalCenter: parent.verticalCenter
       text: "󰤨   󰁹"
-      color: Color.bar.text
+      color: Commons.Color.bar.text
       font.family: Style.font.family
       font.pixelSize: 19
     }
